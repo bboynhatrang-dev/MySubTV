@@ -246,7 +246,11 @@ public class SubtitleService extends Service {
                 int finalBg = Color.argb(alpha, Color.red(baseBg), Color.green(baseBg), Color.blue(baseBg));
                 bgDrawable.setColor(finalBg);
 
-                overlayText.setMaxWidth((int) (screenWidth * (maxWidthPercent / 100.0)));
+                int boxHeight = obj.optInt("box_height", 90);
+                int targetWidth = (int) (screenWidth * (maxWidthPercent / 100.0));
+
+                overlayText.setWidth(targetWidth);
+                overlayText.setMinHeight(boxHeight);
                 if (windowParams.y != posY) {
                     windowParams.y = posY;
                     windowManager.updateViewLayout(overlayText, windowParams);
