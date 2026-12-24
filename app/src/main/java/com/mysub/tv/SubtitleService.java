@@ -14,6 +14,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import java.util.concurrent.atomic.AtomicInteger;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.style.ForegroundColorSpan;
@@ -39,6 +41,10 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 public class SubtitleService extends Service {
+    private final AtomicInteger pendingSpeechCount = new AtomicInteger(0);
+    private volatile String overflowSpeechText = "";
+    private volatile float lastRate = 1.15f;
+    private volatile float lastPitch = 1.0f;
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
     private TextView overlayText;
@@ -145,6 +151,28 @@ public class SubtitleService extends Service {
             if (status == TextToSpeech.SUCCESS) {
                 int res = tts.setLanguage(new Locale("vi", "VN"));
                 isTtsReady = (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {}
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        int left = pendingSpeechCount.updateAndGet(c -> Math.max(0, c - 1));
+                        if (left == 0 && !overflowSpeechText.isEmpty()) {
+                            String next = overflowSpeechText;
+                            overflowSpeechText = "";
+                            tts.setSpeechRate(Math.min(1.85f, lastRate * 1.4f));
+                            tts.setPitch(lastPitch);
+                            pendingSpeechCount.incrementAndGet();
+                            tts.speak(next, TextToSpeech.QUEUE_ADD, null, "mysub_ovf_" + System.currentTimeMillis());
+                        }
+                    }
+
+                    @Override
+                    public void onError(String utteranceId) {
+                        pendingSpeechCount.updateAndGet(c -> Math.max(0, c - 1));
+                    }
+                });
             }
         });
     }
@@ -287,9 +315,20 @@ public class SubtitleService extends Service {
             });
 
             if (shouldTts && isTtsReady && !ttsText.isEmpty()) {
-                tts.setSpeechRate(rate);
-                tts.setPitch(pitch);
-                tts.speak(ttsText, TextToSpeech.QUEUE_FLUSH, null, "mysub_utterance");
+                lastRate = rate;
+                lastPitch = pitch;
+                int queued = pendingSpeechCount.get();
+
+                if (queued >= 2) {
+                    // Nếu đã có 2 câu đang đọc/chờ -> giữ câu mới nhất vào biến chờ để đọc ngay khi dứt nhịp, tránh dồn ứ trễ hình
+                    overflowSpeechText = ttsText;
+                } else {
+                    float adaptiveRate = (queued == 1) ? Math.min(1.85f, rate * 1.30f) : rate;
+                    tts.setSpeechRate(adaptiveRate);
+                    tts.setPitch(pitch);
+                    pendingSpeechCount.incrementAndGet();
+                    tts.speak(ttsText, TextToSpeech.QUEUE_ADD, null, "mysub_" + System.currentTimeMillis());
+                }
             }
         } catch (Exception ignored) {
         }
