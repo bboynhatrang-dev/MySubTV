@@ -196,26 +196,7 @@ public class SubtitleService extends Service {
             if (status == TextToSpeech.SUCCESS) {
                 int res = tts.setLanguage(new Locale("vi", "VN"));
                 isTtsReady = (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED);
-                if (isTtsReady && tts.getVoices() != null) {
-                    maleVoices.clear();
-                    femaleVoices.clear();
-                    speakerVoiceMap.clear();
-                    for (Voice v : tts.getVoices()) {
-                        if (v.getLocale() != null && "vi".equalsIgnoreCase(v.getLocale().getLanguage())) {
-                            String vName = v.getName().toLowerCase();
-                            if (vName.contains("vim") || vName.contains("gft") || vName.contains("vid") || vName.contains("male")) {
-                                maleVoices.add(v);
-                            } else if (vName.contains("vif") || vName.contains("vie") || vName.contains("vic") || vName.contains("female")) {
-                                femaleVoices.add(v);
-                            }
-                        }
-                    }
-                    if (maleVoices.isEmpty() && femaleVoices.size() > 1) {
-                        maleVoices.add(femaleVoices.remove(femaleVoices.size() - 1));
-                    } else if (femaleVoices.isEmpty() && maleVoices.size() > 1) {
-                        femaleVoices.add(maleVoices.remove(maleVoices.size() - 1));
-                    }
-                }
+                V
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override
                     public void onStart(String utteranceId) {}
