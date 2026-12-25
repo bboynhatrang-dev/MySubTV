@@ -10,13 +10,13 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
-import java.util.concurrent.atomic.AtomicInteger;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.style.ForegroundColorSpan;
@@ -32,8 +32,13 @@ import org.json.JSONObject;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -46,9 +51,18 @@ public class SubtitleService extends Service {
     private volatile String overflowSpeechText = "";
     private volatile float lastRate = 1.15f;
     private volatile float lastPitch = 1.0f;
-    private Voice maleVoice = null;
-    private Voice femaleVoice = null;
+    private volatile float lastVolume = 1.0f;
     private volatile String lastGender = "auto";
+    private volatile String lastSpeaker = "";
+    private volatile int prefMaleIdx = 0;
+    private volatile int prefFemaleIdx = 0;
+
+    private final List<Voice> maleVoices = new ArrayList<>();
+    private final List<Voice> femaleVoices = new ArrayList<>();
+    private final Map<String, Voice> speakerVoiceMap = new HashMap<>();
+    private int maleAssignCursor = 0;
+    private int femaleAssignCursor = 0;
+
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
     private TextView overlayText;
@@ -150,21 +164,56 @@ public class SubtitleService extends Service {
         };
     }
 
+    private void applyVoiceForSpeaker(String speaker, String gender) {
+        String key = speaker == null ? "" : speaker.trim().toLowerCase();
+        if (!key.isEmpty() && speakerVoiceMap.containsKey(key)) {
+            Voice locked = speakerVoiceMap.get(key);
+            if (locked != null) {
+                tts.setVoice(locked);
+                return;
+            }
+        }
+
+        Voice chosen = null;
+        if ("male".equals(gender) && !maleVoices.isEmpty()) {
+            int idx = (prefMaleIdx > 0) ? ((prefMaleIdx - 1) % maleVoices.size()) : (maleAssignCursor++ % maleVoices.size());
+            chosen = maleVoices.get(idx);
+        } else if ("female".equals(gender) && !femaleVoices.isEmpty()) {
+            int idx = (prefFemaleIdx > 0) ? ((prefFemaleIdx - 1) % femaleVoices.size()) : (femaleAssignCursor++ % femaleVoices.size());
+            chosen = femaleVoices.get(idx);
+        }
+
+        if (chosen != null) {
+            if (!key.isEmpty()) {
+                speakerVoiceMap.put(key, chosen);
+            }
+            tts.setVoice(chosen);
+        }
+    }
+
     private void setupTts() {
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 int res = tts.setLanguage(new Locale("vi", "VN"));
                 isTtsReady = (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED);
                 if (isTtsReady && tts.getVoices() != null) {
+                    maleVoices.clear();
+                    femaleVoices.clear();
+                    speakerVoiceMap.clear();
                     for (Voice v : tts.getVoices()) {
                         if (v.getLocale() != null && "vi".equalsIgnoreCase(v.getLocale().getLanguage())) {
                             String vName = v.getName().toLowerCase();
-                            if (vName.contains("vif") || vName.contains("-i-") || vName.endsWith("-i") || vName.contains("female")) {
-                                if (femaleVoice == null) femaleVoice = v;
-                            } else if (vName.contains("vim") || vName.contains("-ii-") || vName.endsWith("-ii") || vName.contains("male")) {
-                                if (maleVoice == null) maleVoice = v;
+                            if (vName.contains("vim") || vName.contains("gft") || vName.contains("vid") || vName.contains("male")) {
+                                maleVoices.add(v);
+                            } else if (vName.contains("vif") || vName.contains("vie") || vName.contains("vic") || vName.contains("female")) {
+                                femaleVoices.add(v);
                             }
                         }
+                    }
+                    if (maleVoices.isEmpty() && femaleVoices.size() > 1) {
+                        maleVoices.add(femaleVoices.remove(femaleVoices.size() - 1));
+                    } else if (femaleVoices.isEmpty() && maleVoices.size() > 1) {
+                        femaleVoices.add(maleVoices.remove(maleVoices.size() - 1));
                     }
                 }
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -176,19 +225,16 @@ public class SubtitleService extends Service {
                         int left = pendingSpeechCount.updateAndGet(c -> Math.max(0, c - 1));
                         if (left == 0 && !overflowSpeechText.isEmpty()) {
                             String next = overflowSpeechText;
-                            String nextGender = lastGender;
                             overflowSpeechText = "";
 
-                            if ("male".equals(nextGender) && maleVoice != null) {
-                                tts.setVoice(maleVoice);
-                            } else if ("female".equals(nextGender) && femaleVoice != null) {
-                                tts.setVoice(femaleVoice);
-                            }
-
+                            applyVoiceForSpeaker(lastSpeaker, lastGender);
                             tts.setSpeechRate(Math.min(1.85f, lastRate * 1.4f));
                             tts.setPitch(lastPitch);
+
+                            Bundle params = new Bundle();
+                            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, lastVolume);
                             pendingSpeechCount.incrementAndGet();
-                            tts.speak(next, TextToSpeech.QUEUE_ADD, null, "mysub_ovf_" + System.currentTimeMillis());
+                            tts.speak(next, TextToSpeech.QUEUE_ADD, params, "mysub_ovf_" + System.currentTimeMillis());
                         }
                     }
 
@@ -221,6 +267,7 @@ public class SubtitleService extends Service {
             }
         }).start();
     }
+
     private synchronized void connectWebSocket(String ip) {
         if (ip.equals(currentPcIp) && webSocket != null) return;
         currentPcIp = ip;
@@ -264,6 +311,17 @@ public class SubtitleService extends Service {
             String fullText = obj.optString("text", "").trim();
             String ttsText = obj.optString("tts_text", "").trim();
             String gender = obj.optString("gender", "auto");
+            String speaker = obj.optString("speaker", "").trim();
+            int mChoice = obj.optInt("male_voice", 0);
+            int fChoice = obj.optInt("female_voice", 0);
+            float volume = (float) obj.optDouble("volume", 1.0);
+
+            if (mChoice != prefMaleIdx || fChoice != prefFemaleIdx) {
+                prefMaleIdx = mChoice;
+                prefFemaleIdx = fChoice;
+                speakerVoiceMap.clear();
+            }
+
             String colorHex = obj.optString("color", "#FFD700");
             String nameColorHex = obj.optString("name_color", "#00FFFF");
             float size = (float) obj.optDouble("size", 32.0);
@@ -342,23 +400,23 @@ public class SubtitleService extends Service {
             if (shouldTts && isTtsReady && !ttsText.isEmpty()) {
                 lastRate = rate;
                 lastPitch = pitch;
+                lastVolume = Math.max(0.0f, Math.min(1.0f, volume));
                 lastGender = gender;
+                lastSpeaker = speaker;
                 int queued = pendingSpeechCount.get();
 
                 if (queued >= 2) {
                     overflowSpeechText = ttsText;
                 } else {
-                    if ("male".equals(gender) && maleVoice != null) {
-                        tts.setVoice(maleVoice);
-                    } else if ("female".equals(gender) && femaleVoice != null) {
-                        tts.setVoice(femaleVoice);
-                    }
-
+                    applyVoiceForSpeaker(speaker, gender);
                     float adaptiveRate = (queued == 1) ? Math.min(1.85f, rate * 1.30f) : rate;
                     tts.setSpeechRate(adaptiveRate);
                     tts.setPitch(pitch);
+
+                    Bundle params = new Bundle();
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, lastVolume);
                     pendingSpeechCount.incrementAndGet();
-                    tts.speak(ttsText, TextToSpeech.QUEUE_ADD, null, "mysub_" + System.currentTimeMillis());
+                    tts.speak(ttsText, TextToSpeech.QUEUE_ADD, params, "mysub_" + System.currentTimeMillis());
                 }
             }
         } catch (Exception ignored) {
