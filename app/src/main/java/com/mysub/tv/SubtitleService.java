@@ -361,6 +361,9 @@ public class SubtitleService extends Service {
                     tts.speak(ttsText, TextToSpeech.QUEUE_ADD, null, "mysub_" + System.currentTimeMillis());
                 }
             }
+        } catch (Exception ignored) {
+        }
+    }
 
     private int parseSafeColor(String hex, int fallback) {
         try {
