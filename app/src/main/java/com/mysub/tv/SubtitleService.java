@@ -15,6 +15,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import java.util.concurrent.atomic.AtomicInteger;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -45,6 +46,9 @@ public class SubtitleService extends Service {
     private volatile String overflowSpeechText = "";
     private volatile float lastRate = 1.15f;
     private volatile float lastPitch = 1.0f;
+    private Voice maleVoice = null;
+    private Voice femaleVoice = null;
+    private volatile String lastGender = "auto";
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
     private TextView overlayText;
@@ -151,6 +155,18 @@ public class SubtitleService extends Service {
             if (status == TextToSpeech.SUCCESS) {
                 int res = tts.setLanguage(new Locale("vi", "VN"));
                 isTtsReady = (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED);
+                if (isTtsReady && tts.getVoices() != null) {
+                    for (Voice v : tts.getVoices()) {
+                        if (v.getLocale() != null && "vi".equalsIgnoreCase(v.getLocale().getLanguage())) {
+                            String vName = v.getName().toLowerCase();
+                            if (vName.contains("vif") || vName.contains("-i-") || vName.endsWith("-i") || vName.contains("female")) {
+                                if (femaleVoice == null) femaleVoice = v;
+                            } else if (vName.contains("vim") || vName.contains("-ii-") || vName.endsWith("-ii") || vName.contains("male")) {
+                                if (maleVoice == null) maleVoice = v;
+                            }
+                        }
+                    }
+                }
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override
                     public void onStart(String utteranceId) {}
@@ -160,7 +176,15 @@ public class SubtitleService extends Service {
                         int left = pendingSpeechCount.updateAndGet(c -> Math.max(0, c - 1));
                         if (left == 0 && !overflowSpeechText.isEmpty()) {
                             String next = overflowSpeechText;
+                            String nextGender = lastGender;
                             overflowSpeechText = "";
+
+                            if ("male".equals(nextGender) && maleVoice != null) {
+                                tts.setVoice(maleVoice);
+                            } else if ("female".equals(nextGender) && femaleVoice != null) {
+                                tts.setVoice(femaleVoice);
+                            }
+
                             tts.setSpeechRate(Math.min(1.85f, lastRate * 1.4f));
                             tts.setPitch(lastPitch);
                             pendingSpeechCount.incrementAndGet();
@@ -239,6 +263,7 @@ public class SubtitleService extends Service {
             JSONObject obj = new JSONObject(jsonStr);
             String fullText = obj.optString("text", "").trim();
             String ttsText = obj.optString("tts_text", "").trim();
+            String gender = obj.optString("gender", "auto");
             String colorHex = obj.optString("color", "#FFD700");
             String nameColorHex = obj.optString("name_color", "#00FFFF");
             float size = (float) obj.optDouble("size", 32.0);
@@ -317,12 +342,18 @@ public class SubtitleService extends Service {
             if (shouldTts && isTtsReady && !ttsText.isEmpty()) {
                 lastRate = rate;
                 lastPitch = pitch;
+                lastGender = gender;
                 int queued = pendingSpeechCount.get();
 
                 if (queued >= 2) {
-                    // Nếu đã có 2 câu đang đọc/chờ -> giữ câu mới nhất vào biến chờ để đọc ngay khi dứt nhịp, tránh dồn ứ trễ hình
                     overflowSpeechText = ttsText;
                 } else {
+                    if ("male".equals(gender) && maleVoice != null) {
+                        tts.setVoice(maleVoice);
+                    } else if ("female".equals(gender) && femaleVoice != null) {
+                        tts.setVoice(femaleVoice);
+                    }
+
                     float adaptiveRate = (queued == 1) ? Math.min(1.85f, rate * 1.30f) : rate;
                     tts.setSpeechRate(adaptiveRate);
                     tts.setPitch(pitch);
@@ -330,9 +361,6 @@ public class SubtitleService extends Service {
                     tts.speak(ttsText, TextToSpeech.QUEUE_ADD, null, "mysub_" + System.currentTimeMillis());
                 }
             }
-        } catch (Exception ignored) {
-        }
-    }
 
     private int parseSafeColor(String hex, int fallback) {
         try {
