@@ -47,13 +47,15 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 public class SubtitleService extends Service {
+    private static class SpeechItem {
+        final String text, speaker, gender;
+        final float rate, pitch, volume;
+        SpeechItem(String t, String s, String g, float r, float p, float v) {
+            text = t; speaker = s; gender = g; rate = r; pitch = p; volume = v;
+        }
+    }
     private final AtomicInteger pendingSpeechCount = new AtomicInteger(0);
-    private volatile String overflowSpeechText = "";
-    private volatile float lastRate = 1.15f;
-    private volatile float lastPitch = 1.0f;
-    private volatile float lastVolume = 1.0f;
-    private volatile String lastGender = "auto";
-    private volatile String lastSpeaker = "";
+    private volatile SpeechItem overflowSpeechItem = null;
     private volatile int prefMaleIdx = 0;
     private volatile int prefFemaleIdx = 0;
 
@@ -89,8 +91,34 @@ public class SubtitleService extends Service {
         startForegroundNotification();
         setupOverlay();
         setupTts();
+        android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wm != null) {
+            android.net.wifi.WifiManager.WifiLock wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MySubWifiLock");
+            wifiLock.setReferenceCounted(false);
+            wifiLock.acquire();
+        }
         client = new OkHttpClient.Builder()
                 .pingInterval(10, TimeUnit.SECONDS)
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .socketFactory(new javax.net.SocketFactory() {
+                    private final javax.net.SocketFactory def = javax.net.SocketFactory.getDefault();
+                    @Override public java.net.Socket createSocket() throws java.io.IOException {
+                        java.net.Socket s = def.createSocket(); s.setTcpNoDelay(true); return s;
+                    }
+                    @Override public java.net.Socket createSocket(String h, int p) throws java.io.IOException {
+                        java.net.Socket s = def.createSocket(h, p); s.setTcpNoDelay(true); return s;
+                    }
+                    @Override public java.net.Socket createSocket(String h, int p, java.net.InetAddress lh, int lp) throws java.io.IOException {
+                        java.net.Socket s = def.createSocket(h, p, lh, lp); s.setTcpNoDelay(true); return s;
+                    }
+                    @Override public java.net.Socket createSocket(java.net.InetAddress h, int p) throws java.io.IOException {
+                        java.net.Socket s = def.createSocket(h, p); s.setTcpNoDelay(true); return s;
+                    }
+                    @Override public java.net.Socket createSocket(java.net.InetAddress a, int p, java.net.InetAddress la, int lp) throws java.io.IOException {
+                        java.net.Socket s = def.createSocket(a, p, la, lp); s.setTcpNoDelay(true); return s;
+                    }
+                })
                 .build();
     }
 
@@ -226,18 +254,17 @@ public class SubtitleService extends Service {
                     @Override
                     public void onDone(String utteranceId) {
                         int left = pendingSpeechCount.updateAndGet(c -> Math.max(0, c - 1));
-                        if (left == 0 && !overflowSpeechText.isEmpty()) {
-                            String next = overflowSpeechText;
-                            overflowSpeechText = "";
-
-                            applyVoiceForSpeaker(lastSpeaker, lastGender);
-                            tts.setSpeechRate(Math.min(1.85f, lastRate * 1.4f));
-                            tts.setPitch(lastPitch);
+                        SpeechItem next = overflowSpeechItem;
+                        if (left == 0 && next != null) {
+                            overflowSpeechItem = null;
+                            applyVoiceForSpeaker(next.speaker, next.gender);
+                            tts.setSpeechRate(Math.min(1.85f, next.rate * 1.35f));
+                            tts.setPitch(next.pitch);
 
                             Bundle params = new Bundle();
-                            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, lastVolume);
+                            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, next.volume);
                             pendingSpeechCount.incrementAndGet();
-                            tts.speak(next, TextToSpeech.QUEUE_ADD, params, "mysub_ovf_" + System.currentTimeMillis());
+                            tts.speak(next.text, TextToSpeech.QUEUE_ADD, params, "mysub_ovf_" + System.currentTimeMillis());
                         }
                     }
 
@@ -347,6 +374,7 @@ public class SubtitleService extends Service {
                     overlayText.setText("");
                     overlayText.setVisibility(View.GONE);
                     prevSubLine = "";
+                    overflowSpeechItem = null;
                     return;
                 }
 
@@ -401,15 +429,11 @@ public class SubtitleService extends Service {
             });
 
             if (shouldTts && isTtsReady && !ttsText.isEmpty()) {
-                lastRate = rate;
-                lastPitch = pitch;
-                lastVolume = Math.max(0.0f, Math.min(1.0f, volume));
-                lastGender = gender;
-                lastSpeaker = speaker;
+                float safeVol = Math.max(0.0f, Math.min(1.0f, volume));
                 int queued = pendingSpeechCount.get();
 
                 if (queued >= 2) {
-                    overflowSpeechText = ttsText;
+                    overflowSpeechItem = new SpeechItem(ttsText, speaker, gender, rate, pitch, safeVol);
                 } else {
                     applyVoiceForSpeaker(speaker, gender);
                     float adaptiveRate = (queued == 1) ? Math.min(1.85f, rate * 1.30f) : rate;
@@ -417,7 +441,7 @@ public class SubtitleService extends Service {
                     tts.setPitch(pitch);
 
                     Bundle params = new Bundle();
-                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, lastVolume);
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, safeVol);
                     pendingSpeechCount.incrementAndGet();
                     tts.speak(ttsText, TextToSpeech.QUEUE_ADD, params, "mysub_" + System.currentTimeMillis());
                 }
