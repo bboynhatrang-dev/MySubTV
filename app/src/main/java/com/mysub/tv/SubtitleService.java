@@ -91,11 +91,14 @@ public class SubtitleService extends Service {
         startForegroundNotification();
         setupOverlay();
         setupTts();
-        android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
-        if (wm != null) {
-            android.net.wifi.WifiManager.WifiLock wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MySubWifiLock");
-            wifiLock.setReferenceCounted(false);
-            wifiLock.acquire();
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm != null) {
+                android.net.wifi.WifiManager.WifiLock wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MySubWifiLock");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignored) {
         }
         client = new OkHttpClient.Builder()
                 .pingInterval(10, TimeUnit.SECONDS)
@@ -184,7 +187,10 @@ public class SubtitleService extends Service {
         windowParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         windowParams.y = 70;
 
-        windowManager.addView(overlayText, windowParams);
+       try {
+            windowManager.addView(overlayText, windowParams);
+        } catch (Throwable ignored) {
+        }
         hideRunnable = () -> {
             overlayText.setText("");
             overlayText.setVisibility(View.GONE);
